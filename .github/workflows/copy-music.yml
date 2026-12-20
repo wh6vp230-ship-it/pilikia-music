@@ -1,0 +1,63 @@
+name: Copy music site
+"on":
+  push:
+    paths:
+      - ".github/workflows/copy-music.yml"
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Copy pilikia-music.html as index.html plus local assets
+        run: |
+          set -euo pipefail
+          base="https://raw.githubusercontent.com/wh6vp230-ship-it/pilikia/main"
+          curl -fsSL "$base/pilikia-music.html" -o index.html
+          touch .nojekyll
+          echo "index.html size and hash:"
+          wc -c index.html
+          sha256sum index.html
+          echo "--- src/href references (truncated) ---"
+          grep -aoiE '(src|href)="[^"]+"' index.html | cut -c1-200 | sort -u || true
+          echo "--- known filenames mentioned in music html ---"
+          for f in phd-sticker.jpg songs.js app.js CNAME; do
+            if grep -aq "$f" index.html; then echo "mentions $f"; else echo "no mention $f"; fi
+          done
+          python3 - <<'PY'
+          import re, pathlib, urllib.request, urllib.parse
+          html = pathlib.Path('index.html').read_bytes().decode('utf-8', 'ignore')
+          refs = set(re.findall(r'(?:src|href)\s*=\s*["\']([^"\']+)["\']', html, re.I))
+          refs |= set(re.findall(r'url\(\s*["\']?([^"\')]+)', html, re.I))
+          protected = {'app.js', 'songs.js', 'CNAME', 'pilikia-music.html'}
+          base = 'https://raw.githubusercontent.com/wh6vp230-ship-it/pilikia/main/'
+          for ref in sorted(refs):
+              r = ref.strip()
+              if not r or r.startswith(('#', 'data:', 'http://', 'https://', '//', 'mailto:', 'tel:', 'javascript:')):
+                  continue
+              path = urllib.parse.urlparse(r).path
+              while path.startswith('./'):
+                  path = path[2:]
+              path = path.lstrip('/')
+              if not path or path in protected:
+                  print('skip protected or empty reference:', r)
+                  continue
+              print('copying local asset:', path)
+              data = urllib.request.urlopen(base + urllib.parse.quote(path)).read()
+              dest = pathlib.Path(path)
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              dest.write_bytes(data)
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.html .nojekyll
+          git add -A -- ':!.github'
+          git status --short
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+          else
+            git commit -m "Copy pilikia-music.html as index.html"
+            git push
+          fi
